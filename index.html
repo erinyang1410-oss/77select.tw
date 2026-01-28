@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>商品計價系統 - 多國代購專業版</title>
+    
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 載入 React, ReactDOM 與 Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700;800&display=swap');
+      
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .font-mono { font-family: 'JetBrains Mono', monospace; }
+      
+      .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+      .scrollbar-thin::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 4px; }
+      .scrollbar-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+      .scrollbar-thin::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+      
+      input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+      input[type=number] { -moz-appearance: textfield; }
+      
+      .nav-shadow { box-shadow: 0 -4px 12px -2px rgba(0, 0, 0, 0.08); }
+      .tab-active { color: #2563eb; background-color: #eff6ff; font-weight: 800; }
+      .tab-inactive { color: #94a3b8; }
+      
+      @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+      .animate-fade-in { animation: fadeIn 0.3s ease-out forwards; }
+    </style>
+<script type="importmap">
+{
+  "imports": {
+    "react/": "https://esm.sh/react@^19.2.4/",
+    "react": "https://esm.sh/react@^19.2.4"
+  }
+}
+</script>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body class="bg-gray-50 min-h-screen text-slate-900 pb-24">
+    <div id="root"></div>
+
+    <script type="text/babel" data-presets="react,typescript">
+        const { useState, useMemo, useEffect } = React;
+
+        // --- 核心常數與工具 ---
+        const Country = { Japan: 'Japan', Others: 'Others' };
+        const Tab = { Create: 'Create', History: 'History' };
+
+        const formatCurrency = (amount) => {
+          return new Intl.NumberFormat('zh-TW', { style: 'decimal', maximumFractionDigits: 0 }).format(amount);
+        };
+
+        const calculateItem = (item, settings) => {
+          // 台幣成本 = 原幣成本 * 匯率 (無條件進位)
+          const rate = settings.exchangeRate;
+          const twdCost = Math.ceil(item.originalCost * rate);
+          
+          // 建議售價 = 台幣成本 / (1 - 毛利率)
+          const marginDecimal = (settings.defaultMargin || 0) / 100;
+          const safeMargin = marginDecimal >= 1 ? 0.99 : marginDecimal;
+          const suggestedPrice = Math.ceil(twdCost / (1 - safeMargin));
+          
+          // 實際售價 (若有手動輸入則採手動，否則採建議)
+          const actualPrice = item.manualPrice !== null ? item.manualPrice : suggestedPrice;
+          const marginAmount = actualPrice - twdCost;
+          const subtotal = actualPrice * item.quantity;
+          
+          return { twdCost, suggestedPrice, actualPrice, marginAmount, subtotal };
+        };
+
+        // --- 子元件: 購買明細彈窗 ---
+        const SummaryModal = ({ record, onClose }) => {
+          const [copied, setCopied] = useState(false);
+          
+          const text = useMemo(() => {
+            const nameStr = record.customerName || '客戶';
+            const dateStr = record.orderDate || '';
+            let t = `【${nameStr} 購買明細】 (${dateStr})\n`;
+            t += `------------------------------\n`;
+
+            record.items.forEach((item, index) => {
+              const calc = calculateItem(item, record);
+              t += `${index + 1}. ${item.name || '未命名商品'}\n`;
+              t += `數量: ${item.quantity} | 單價: $${formatCurrency(calc.actualPrice)} | 小計: $${formatCurrency(calc.subtotal)}\n`;
+            });
+
+            t += `------------------------------\n`;
+            t += `總金額: $${formatCurrency(record.totalAmount || 0)}\n`;
+            
+            if (record.deposit > 0) {
+              t += `已付訂金: $${formatCurrency(record.deposit)} (末五碼: ${record.lastFiveDigits || '---'})\n`;
+              t += `剩餘尾款: $${formatCurrency(record.balance || 0)}\n`;
+            } else {
+              t += `剩餘尾款: $${formatCurrency(record.totalAmount || 0)}\n`;
+            }
+
+            t += `\n請確認商品數量、金額是否正確，確認完畢後會進行出貨，感謝您的購買！`;
+            return t;
+          }, [record]);
+
+          const handleCopy = async () => {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          };
+
+          return (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm">
+               <div className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden animate-fade-in">
+                  <div className="p-6 border-b border-gray-100 flex justify-between items-center">
+                     <h3 className="font-bold text-gray-800">客戶購買明細摘要</h3>
+                     <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
+                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
+                     </button>
+                  </div>
+                  <div className="p-6">
+                     <textarea readOnly value={text} className="w-full h-80 p-4 bg-gray-50 border border-gray-100 rounded-2xl text-xs sm:text-sm font-mono text-gray-600 resize-none outline-none scrollbar-thin" />
+                     <button 
+                        onClick={handleCopy}
+                        className={`w-full mt-4 py-3 rounded-2xl font-bold transition-all ${copied ? 'bg-green-500 text-white' : 'bg-blue-600 text-white hover:bg-blue-700 active:scale-95'}`}
+                     >
+                        {copied ? '已複製內容！' : '複製明細內容'}
+                     </button>
+                  </div>
+               </div>
+            </div>
+          );
+        };
+
+        // --- 主應用程式 ---
+        const App = () => {
+          const [activeTab, setActiveTab] = useState(Tab.Create);
+          const [settings, setSettings] = useState({
+            country: Country.Japan,
+            orderDate: new Date().toISOString().split('T')[0],
+            customerName: '',
+            isDepositPaid: false,
+            lastFiveDigits: '',
+            depositAmount: 0,
+            exchangeRate: 0.21,
+            defaultMargin: 38
+          });
+          const [items, setItems] = useState([]);
+          const [history, setHistory] = useState(() => {
+            const saved = localStorage.getItem('orderHistory_V3_Combined');
+            return saved ? JSON.parse(saved) : [];
+          });
+          const [editingId, setEditingId] = useState(null);
+          
+          // 歷史紀錄相關狀態
+          const [startDate, setStartDate] = useState('');
+          const [endDate, setEndDate] = useState('');
+          const [copyStatus, setCopyStatus] = useState('idle');
+          const [showSummaryFor, setShowSummaryFor] = useState(null);
+
+          // 保存歷史紀錄到 LocalStorage
+          useEffect(() => {
+            localStorage.setItem('orderHistory_V3_Combined', JSON.stringify(history));
+          }, [history]);
+
+          // 切換國家時調整預設匯率 (其他國家預設匯率為 1)
+          useEffect(() => {
+            if (settings.country === Country.Others) {
+              setSettings(prev => ({ ...prev, exchangeRate: 1 }));
+            } else if (settings.country === Country.Japan && (settings.exchangeRate === 1 || settings.exchangeRate === 0)) {
+              setSettings(prev => ({ ...prev, exchangeRate: 0.21 }));
+            }
+          }, [settings.country]);
+
+          // 計算目前表格總額
+          const grandTotal = useMemo(() => items.reduce((sum, item) => sum + calculateItem(item, settings).subtotal, 0), [items, settings]);
+
+          // 歷史紀錄統計與篩選
+          const filteredHistory = useMemo(() => {
+            return history.filter(record => {
+              if (startDate && record.orderDate < startDate) return false;
+              if (endDate && record.orderDate > endDate) return false;
+              return true;
+            });
+          }, [history, startDate, endDate]);
+
+          const historyStats = useMemo(() => {
+            return filteredHistory.reduce((acc, curr) => ({
+              total: acc.total + curr.totalAmount,
+              deposit: acc.deposit + curr.deposit,
+              balance: acc.balance + (curr.balance || 0)
+            }), { total: 0, deposit: 0, balance: 0 });
+          }, [filteredHistory]);
+
+          // 功能操作
+          const handleAddRow = () => setItems([...items, { id: crypto.randomUUID(), name: '', originalCost: 0, quantity: 1, manualPrice: null }]);
+          
+          const handleUpdateItem = (id, updates) => setItems(items.map(i => i.id === id ? { ...i, ...updates } : i));
+          
+          const handleDeleteItem = (id) => setItems(items.filter(i => i.id !== id));
+
+          const handleReset = () => {
+            if (window.confirm('確定要清空目前輸入嗎？')) {
+              setItems([]);
+              setEditingId(null);
+              setSettings(s => ({ ...s, customerName: '', isDepositPaid: false, depositAmount: 0, lastFiveDigits: '' }));
+            }
+          };
+
+          const handleSave = () => {
+            if (items.length === 0) return alert('請先新增商品項目！');
+            const record = {
+              ...settings,
+              id: editingId || crypto.randomUUID(),
+              items: [...items],
+              totalAmount: grandTotal,
+              deposit: settings.isDepositPaid ? settings.depositAmount : 0,
+              balance: grandTotal - (settings.isDepositPaid ? settings.depositAmount : 0),
+              savedAt: new Date().toISOString()
+            };
+            
+            if (editingId) {
+              setHistory(history.map(h => h.id === editingId ? record : h));
+            } else {
+              setHistory([record, ...history]);
+            }
+            
+            setItems([]);
+            setEditingId(null);
+            setSettings(s => ({ ...s, customerName: '', isDepositPaid: false, depositAmount: 0, lastFiveDigits: '' }));
+            setActiveTab(Tab.History);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          };
+
+          const handleEditHistory = (id) => {
+            const record = history.find(h => h.id === id);
+            setSettings({ ...record, isDepositPaid: record.deposit > 0, depositAmount: record.deposit });
+            setItems(record.items.map(i => ({...i})));
+            setEditingId(id);
+            setActiveTab(Tab.Create);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          };
+
+          const handleClearAllHistory = () => {
+            if (window.confirm('警告：確定要清空所有歷史紀錄嗎？此動作將刪除所有儲存的訂單且無法復原。')) {
+              setHistory([]);
+              setEditingId(null);
+              setItems([]);
+            }
+          };
+
+          const handleExportCSV = () => {
+            const headers = ['訂單日期', '客戶名稱', '商品名稱', '原幣成本', '台幣成本', '數量', '實際售價', '毛利', '小計'];
+            const rows = [];
+            filteredHistory.forEach(record => {
+              record.items.forEach(item => {
+                const calc = calculateItem(item, record);
+                rows.push([record.orderDate, record.customerName || '未命名', item.name || '未命名', item.originalCost, calc.twdCost, item.quantity, calc.actualPrice, calc.marginAmount, calc.subtotal]);
+              });
+            });
+            const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = `代購訂單統計_${new Date().toISOString().split('T')[0]}.csv`;
+            link.click();
+          };
+
+          const handleCopyToTSV = async () => {
+            const headers = ['訂單日期', '客戶名稱', '商品名稱', '原幣成本', '台幣成本', '數量', '實際售價', '毛利', '小計'];
+            const rows = [];
+            filteredHistory.forEach(record => {
+              record.items.forEach(item => {
+                const calc = calculateItem(item, record);
+                rows.push([record.orderDate, record.customerName || '未命名', item.name || '未命名', item.originalCost, calc.twdCost, item.quantity, calc.actualPrice, calc.marginAmount, calc.subtotal]);
+              });
+            });
+            const tsvContent = [headers.join('\t'), ...rows.map(row => row.join('\t'))].join('\n');
+            await navigator.clipboard.writeText(tsvContent);
+            setCopyStatus('copied');
+            setTimeout(() => setCopyStatus('idle'), 2000);
+          };
+
+          return (
+            <div className="flex flex-col min-h-screen">
+              {showSummaryFor && <SummaryModal record={showSummaryFor} onClose={() => setShowSummaryFor(null)} />}
+              
+              <main className="flex-1 max-w-5xl mx-auto w-full p-4 sm:p-8">
+                {activeTab === Tab.Create ? (
+                  <div className="space-y-6 animate-fade-in">
+                    <div className="bg-white rounded-[2rem] shadow-xl border border-gray-100 overflow-hidden">
+                      {/* 輸入區域 */}
+                      <div className={`p-5 sm:p-6 border-b border-gray-100 ${editingId ? 'bg-amber-50/40' : 'bg-white'}`}>
+                        <div className="flex justify-between items-center mb-6">
+                          <div className="flex items-center gap-3">
+                            <h2 className="text-xl font-bold text-gray-800">{editingId ? '編輯報價單' : '建立新報價'}</h2>
+                            <select 
+                              value={settings.country} 
+                              onChange={(e) => setSettings({...settings, country: e.target.value})} 
+                              className="bg-white border border-gray-200 rounded-lg px-2 py-1 text-[10px] font-black uppercase shadow-sm outline-none"
+                            >
+                              <option value={Country.Japan}>🇯🇵 日本</option>
+                              <option value={Country.Others}>🌍 其他</option>
+                            </select>
+                          </div>
+                          {editingId && <span className="text-[10px] bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full font-black uppercase">Editing</span>}
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+                          <div className="space-y-3">
+                            <div className="grid grid-cols-2 gap-2">
+                              <input type="date" value={settings.orderDate} onChange={(e) => setSettings({...settings, orderDate: e.target.value})} className="px-3 py-2 border border-gray-100 rounded-xl text-xs shadow-sm outline-none focus:ring-1 focus:ring-blue-500" />
+                              <input type="text" placeholder="客戶名稱" value={settings.customerName} onChange={(e) => setSettings({...settings, customerName: e.target.value})} className="px-3 py-2 border border-gray-100 rounded-xl text-xs shadow-sm outline-none focus:ring-1 focus:ring-blue-500" />
+                            </div>
+                            <div className="bg-gray-50/50 p-3 rounded-2xl border border-gray-100 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <label className="flex items-center gap-2 text-xs font-bold text-gray-500">
+                                  <input type="checkbox" checked={settings.isDepositPaid} onChange={(e) => setSettings({...settings, isDepositPaid: e.target.checked})} className="rounded text-blue-600" />
+                                  已收訂金
+                                </label>
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[10px] text-gray-300">末五碼:</span>
+                                  <input type="text" maxLength={5} placeholder="00000" value={settings.lastFiveDigits} onChange={(e) => setSettings({...settings, lastFiveDigits: e.target.value})} className="w-16 border-b border-gray-200 text-xs text-center outline-none bg-transparent font-mono" />
+                                </div>
+                              </div>
+                              <input type="number" placeholder="金額" value={settings.depositAmount || ''} onChange={(e) => setSettings({...settings, depositAmount: parseFloat(e.target.value) || 0})} className="w-full bg-white rounded-lg px-2 py-1 text-xs font-mono border border-gray-100 outline-none" />
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-4">
+                            <div>
+                              <label className="block text-[10px] font-black text-gray-300 uppercase mb-1">匯率</label>
+                              <input type="number" step="0.0001" value={settings.exchangeRate} onChange={(e) => setSettings({...settings, exchangeRate: parseFloat(e.target.value) || 0})} className="w-full px-3 py-2 border border-gray-100 rounded-xl text-sm font-mono shadow-sm outline-none focus:ring-1 focus:ring-blue-500" />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-black text-gray-300 uppercase mb-1">毛利(%)</label>
+                              <input type="number" value={settings.defaultMargin} onChange={(e) => setSettings({...settings, defaultMargin: parseFloat(e.target.value) || 0})} className="w-full px-3 py-2 border border-gray-100 rounded-xl text-sm font-mono shadow-sm outline-none focus:ring-1 focus:ring-blue-500" />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col justify-end gap-2">
+                            <button onClick={handleSave} className={`w-full text-white font-bold py-3 rounded-2xl shadow-lg transition-all active:scale-95 ${editingId ? 'bg-amber-500 hover:bg-amber-600' : 'bg-blue-600 hover:bg-blue-700'}`}>儲存紀錄</button>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button onClick={handleAddRow} className="bg-emerald-500 hover:bg-emerald-600 text-white py-2 rounded-2xl text-xs font-bold active:scale-95 flex items-center justify-center gap-1">
+                                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M12 4v16m8-8H4"/></svg>
+                                加商品
+                              </button>
+                              <button onClick={handleReset} className="bg-white border border-gray-200 text-gray-400 hover:text-gray-600 py-2 rounded-2xl text-xs font-bold active:scale-95 shadow-sm">清空</button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 表格區域 */}
+                      <div className="overflow-x-auto scrollbar-thin">
+                        <table className="w-full text-left min-w-[1000px]">
+                          <thead>
+                            <tr className="bg-gray-50/50 text-gray-400 text-[10px] uppercase font-black border-b border-gray-100">
+                              <th className="p-4">商品名稱</th>
+                              <th className="p-4 w-24">原幣</th>
+                              <th className="p-4 w-24">台幣成本</th>
+                              <th className="p-4 w-16 text-center">數量</th>
+                              <th className="p-4 w-24 text-gray-300 italic">建議售價</th>
+                              <th className="p-4 w-28">實際售價</th>
+                              <th className="p-4 w-24 text-emerald-500">利潤</th>
+                              <th className="p-4 w-28 text-right">小計</th>
+                              <th className="p-4 w-10"></th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-50">
+                            {items.length === 0 ? (
+                              <tr><td colSpan={9} className="p-20 text-center text-gray-300 text-sm italic">目前尚未新增商品項目...</td></tr>
+                            ) : (
+                              items.map((item) => {
+                                const calc = calculateItem(item, settings);
+                                return (
+                                  <tr key={item.id} className="group hover:bg-gray-50/30">
+                                    <td className="p-3"><input type="text" value={item.name} onChange={(e) => handleUpdateItem(item.id, { name: e.target.value })} placeholder="輸入名稱" className="w-full bg-transparent text-sm border-none focus:ring-0 outline-none" /></td>
+                                    <td className="p-3"><input type="number" value={item.originalCost || ''} onChange={(e) => handleUpdateItem(item.id, { originalCost: parseFloat(e.target.value) || 0 })} onFocus={(e) => e.target.select()} className="w-full bg-white border border-gray-100 rounded px-2 py-1 text-sm font-mono shadow-sm outline-none" /></td>
+                                    <td className="p-3 text-xs text-gray-400 font-mono">{formatCurrency(calc.twdCost)}</td>
+                                    <td className="p-3"><input type="number" value={item.quantity} onChange={(e) => handleUpdateItem(item.id, { quantity: parseInt(e.target.value) || 1 })} onFocus={(e) => e.target.select()} className="w-full bg-white border border-gray-100 rounded px-1 py-1 text-sm text-center font-mono shadow-sm outline-none" /></td>
+                                    <td className="p-3 text-xs text-gray-300 font-mono italic">{formatCurrency(calc.suggestedPrice)}</td>
+                                    <td className="p-3"><input type="number" value={item.manualPrice ?? ''} placeholder={calc.suggestedPrice.toString()} onChange={(e) => handleUpdateItem(item.id, { manualPrice: e.target.value === '' ? null : parseFloat(e.target.value) })} onFocus={(e) => e.target.select()} className={`w-full px-3 py-1 border rounded focus:ring-1 focus:ring-blue-500 outline-none font-mono text-sm ${item.manualPrice !== null ? 'border-amber-300 bg-amber-50 text-amber-900 font-bold' : 'border-gray-100 bg-white'}`} /></td>
+                                    <td className={`p-3 text-xs font-mono font-bold ${calc.marginAmount < 0 ? 'text-red-400' : 'text-emerald-500'}`}>{formatCurrency(calc.marginAmount)}</td>
+                                    <td className="p-3 text-right text-sm font-black font-mono text-blue-600">{formatCurrency(calc.subtotal)}</td>
+                                    <td className="p-3 text-center"><button onClick={() => handleDeleteItem(item.id)} className="text-gray-200 hover:text-red-400 transition-colors"><svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg></button></td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="p-6 bg-gray-50 flex flex-col sm:flex-row justify-between items-center border-t border-gray-100 gap-4">
+                        <span className="text-[10px] font-black text-gray-300 uppercase tracking-widest order-2 sm:order-1">Grand Total Sum</span>
+                        <div className="flex items-baseline gap-2 order-1 sm:order-2">
+                          <span className="text-gray-400 text-xs font-bold">總收:</span>
+                          <span className="text-4xl font-black text-blue-600 font-mono tracking-tighter">{formatCurrency(grandTotal)}</span>
+                          <span className="text-blue-600 text-xs font-bold uppercase">TWD</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  /* 歷史紀錄分頁 */
+                  <div className="space-y-6 animate-fade-in">
+                    <div className="flex flex-col gap-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xl font-bold text-gray-800">歷史購買紀錄</h3>
+                        <div className="flex gap-2">
+                          <button onClick={handleExportCSV} className="text-[10px] font-bold text-gray-500 bg-white border border-gray-200 px-3 py-1.5 rounded-xl hover:bg-gray-50 shadow-sm">匯出 CSV</button>
+                          <button onClick={handleCopyToTSV} className={`text-[10px] font-bold px-3 py-1.5 rounded-xl border transition-all shadow-sm ${copyStatus === 'copied' ? 'bg-green-500 text-white border-green-500' : 'bg-white text-gray-500 border-gray-200'}`}>
+                            {copyStatus === 'copied' ? '已複製' : '複製表格資料'}
+                          </button>
+                          {history.length > 0 && (
+                            <button onClick={handleClearAllHistory} className="text-[10px] font-bold text-red-400 border border-red-100 px-3 py-1.5 rounded-xl hover:bg-red-50 transition-colors">清空全部</button>
+                          )}
+                        </div>
+                      </div>
+                      
+                      {/* 篩選與統計 */}
+                      <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm space-y-6">
+                         <div className="flex flex-wrap items-center gap-3">
+                            <div className="flex items-center gap-2 bg-gray-50 px-3 py-2 rounded-xl border border-gray-100">
+                               <span className="text-[10px] text-gray-300 font-black uppercase">Range</span>
+                               <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-transparent text-xs text-gray-600 outline-none" />
+                               <span className="text-gray-300">-</span>
+                               <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-transparent text-xs text-gray-600 outline-none" />
+                            </div>
+                            {(startDate || endDate) && <button onClick={() => {setStartDate(''); setEndDate('')}} className="text-blue-500 text-xs font-bold hover:underline">重置</button>}
+                         </div>
+
+                         <div className="grid grid-cols-3 gap-3">
+                            <div className="bg-blue-50/50 p-4 rounded-2xl text-center border border-blue-100/30">
+                               <div className="text-[10px] text-blue-300 font-black uppercase mb-1">Total Sales</div>
+                               <div className="text-xl font-black text-blue-700 font-mono tracking-tighter">${formatCurrency(historyStats.total)}</div>
+                            </div>
+                            <div className="bg-emerald-50/50 p-4 rounded-2xl text-center border border-emerald-100/30">
+                               <div className="text-[10px] text-emerald-300 font-black uppercase mb-1">Total Deposit</div>
+                               <div className="text-xl font-black text-emerald-700 font-mono tracking-tighter">${formatCurrency(historyStats.deposit)}</div>
+                            </div>
+                            <div className="bg-orange-50/50 p-4 rounded-2xl text-center border border-orange-100/30">
+                               <div className="text-[10px] text-orange-300 font-black uppercase mb-1">Pending</div>
+                               <div className="text-xl font-black text-orange-700 font-mono tracking-tighter">${formatCurrency(historyStats.balance)}</div>
+                            </div>
+                         </div>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-4">
+                      {filteredHistory.length === 0 ? (
+                        <div className="p-20 text-center bg-white rounded-3xl border border-dashed border-gray-100 text-gray-300">目前尚無相關紀錄...</div>
+                      ) : (
+                        filteredHistory.map((record) => (
+                          <div key={record.id} className={`bg-white rounded-3xl p-5 border shadow-sm transition-all hover:shadow-md ${record.id === editingId ? 'border-amber-400 ring-4 ring-amber-50' : 'border-gray-50'}`}>
+                            <div className="flex justify-between items-start mb-4">
+                               <div className="space-y-1">
+                                  <div className="text-[10px] text-gray-300 font-black mb-1">{record.orderDate} | {record.country === 'Japan' ? '日本' : '其他'}</div>
+                                  <div className="flex items-center gap-3">
+                                     <h4 className="text-lg font-bold text-gray-800">{record.customerName || '未命名'}</h4>
+                                     {record.deposit > 0 && <span className="text-[10px] bg-emerald-100 text-emerald-600 px-2 py-0.5 rounded-full font-bold">已付訂金 ${formatCurrency(record.deposit)}</span>}
+                                  </div>
+                               </div>
+                               <div className="text-right flex flex-col items-end">
+                                  <div className="text-2xl font-black text-blue-600 font-mono tracking-tighter">${formatCurrency(record.totalAmount)}</div>
+                                  <div className="text-[10px] text-orange-500 font-bold uppercase tracking-wider mt-1">剩餘尾款: ${formatCurrency(record.balance)}</div>
+                               </div>
+                            </div>
+                            <div className="flex justify-between items-end gap-4 border-t border-gray-50 pt-4 mt-2">
+                               <div className="w-full space-y-1">
+                                  {record.items.map((item, idx) => (
+                                     <div key={idx} className="text-xs text-gray-400 font-mono flex items-center gap-2">
+                                        <div className="w-1 h-1 bg-gray-200 rounded-full"></div>
+                                        <span>{item.name || '未命名'} (x{item.quantity})</span>
+                                     </div>
+                                  ))}
+                               </div>
+                               <div className="flex gap-2 shrink-0">
+                                  <button onClick={() => setShowSummaryFor(record)} className="p-2.5 bg-blue-50 text-blue-500 rounded-xl hover:bg-blue-100" title="摘要"><svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg></button>
+                                  <button onClick={() => handleEditHistory(record.id)} className="p-2.5 bg-gray-50 text-gray-400 hover:text-amber-500 rounded-xl"><svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" /></svg></button>
+                                  <button onClick={() => { if(window.confirm('刪除紀錄？')) setHistory(history.filter(h => h.id !== record.id)); }} className="p-2.5 bg-gray-50 text-gray-400 hover:text-red-500 rounded-xl"><svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" /></svg></button>
+                               </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </main>
+
+              {/* 底部導覽列 */}
+              <nav className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-xl border-t border-gray-100 nav-shadow z-50">
+                <div className="max-w-md mx-auto flex justify-around p-3">
+                  <button onClick={() => setActiveTab(Tab.Create)} className={`flex flex-col items-center gap-1 px-8 py-2.5 rounded-3xl transition-all ${activeTab === Tab.Create ? 'tab-active shadow-inner scale-105' : 'tab-inactive'}`}>
+                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M9 13h6m-3-3v6m5 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    <span className="text-[10px] font-black uppercase">建立報價</span>
+                  </button>
+                  <button onClick={() => setActiveTab(Tab.History)} className={`flex flex-col items-center gap-1 px-8 py-2.5 rounded-3xl transition-all ${activeTab === Tab.History ? 'tab-active shadow-inner scale-105' : 'tab-inactive'}`}>
+                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                    <span className="text-[10px] font-black uppercase">歷史紀錄</span>
+                  </button>
+                </div>
+              </nav>
+            </div>
+          );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>
